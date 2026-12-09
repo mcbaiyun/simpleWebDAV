@@ -111,16 +111,67 @@ func fileDigests(fullPath string) (map[string]string, error) {
 	return values, nil
 }
 
+// windowsIllegalChars 是 Windows 文件名中不允许出现的字符。
+// '/' 是 WebDAV 路径分隔符,不在此列,只处理路径段内的字符。
+const windowsIllegalChars = `\:*?"<>|`
+
+// sanitizeWebdavName 把 WebDAV 路径每一段中的 Windows 非法字符替换为 replacer。
+// replacer 为空时直接删除这些字符。替换结果不再含非法字符,因此该函数是幂等的。
+func sanitizeWebdavName(name, replacer string) string {
+	if name == "" {
+		return name
+	}
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		var b strings.Builder
+		for _, r := range part {
+			if strings.ContainsRune(windowsIllegalChars, r) {
+				b.WriteString(replacer)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		parts[i] = b.String()
+	}
+	return strings.Join(parts, "/")
+}
+
 // checksumFS wraps a webdav.FileSystem and exposes file info objects whose
 // ETag() method returns the MD5 digest of the file content.
 type checksumFS struct {
 	webdav.FileSystem
-	root string
+	root     string
+	sanitize bool
+	replacer string
+}
+
+// clean 按配置清洗 WebDAV 路径。是否在 Windows 上启用由构造方决定。
+func (fs *checksumFS) clean(name string) string {
+	if fs.sanitize {
+		return sanitizeWebdavName(name, fs.replacer)
+	}
+	return name
+}
+
+func (fs *checksumFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
+	return fs.FileSystem.Mkdir(ctx, fs.clean(name), perm)
+}
+
+func (fs *checksumFS) RemoveAll(ctx context.Context, name string) error {
+	return fs.FileSystem.RemoveAll(ctx, fs.clean(name))
+}
+
+func (fs *checksumFS) Rename(ctx context.Context, oldName, newName string) error {
+	return fs.FileSystem.Rename(ctx, fs.clean(oldName), fs.clean(newName))
 }
 
 // resolve converts a WebDAV path to a native file path, keeping the result
 // inside root. An empty string means the path is not safe to use.
 func (fs *checksumFS) resolve(name string) string {
+	name = fs.clean(name)
 	if name == "" || strings.ContainsRune(name, 0) {
 		return ""
 	}
@@ -149,6 +200,7 @@ func (fs *checksumFS) wrapInfo(fi os.FileInfo, name string) os.FileInfo {
 }
 
 func (fs *checksumFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
+	name = fs.clean(name)
 	f, err := fs.FileSystem.OpenFile(ctx, name, flag, perm)
 	if err != nil {
 		return nil, err
@@ -157,6 +209,7 @@ func (fs *checksumFS) OpenFile(ctx context.Context, name string, flag int, perm 
 }
 
 func (fs *checksumFS) Stat(ctx context.Context, name string) (os.FileInfo, error) {
+	name = fs.clean(name)
 	fi, err := fs.FileSystem.Stat(ctx, name)
 	if err != nil {
 		return nil, err
@@ -265,8 +318,7 @@ func parseWantDigest(header string) []wantDigestItem {
 
 // withWantDigest answers Want-Digest on GET/HEAD by setting a Digest response
 // header. The actual digests are computed once per file and cached.
-func withWantDigest(next http.Handler, root string) http.Handler {
-	fs := &checksumFS{root: root}
+func withWantDigest(next http.Handler, fs *checksumFS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("Want-Digest")
 		if header == "" {

@@ -15,6 +15,7 @@ This project implements a basic login authentication and SSL-enabled WebDAV serv
 - **ETag (added in this fork, opt-in)**: ETag becomes the MD5 digest of the file content, e.g. `"d21e4b541ce18a0fab9e7b498413bc3a"`, **only when** the request carries `Want-Digest: md5` (or a multi-algorithm list containing `md5`). Otherwise the upstream `hex(mtime nanoseconds)+hex(size)` format is kept, so ordinary clients pay no hashing cost. The MD5 ETag applies to `PROPFIND` `getetag`, `GET`/`HEAD` `ETag`, and conditional requests.
 - **Want-Digest (added in this fork)**: Supports the `Want-Digest` request header (RFC 3230 / RFC 9539) and returns a `Digest` response header on `GET` / `HEAD`, including `Range` requests.
 - **Console logging (added in this fork)**: Enable with `-log` to print authentication results and file operations (upload, download, delete, move/rename, copy) to the console. Add `-log debug` to also log WebDAV metadata requests such as `PROPFIND`/`OPTIONS`.
+- **Filename sanitization (added in this fork)**: Windows-illegal characters (`\ : * ? " < > |`) are stripped from filenames before writing to disk, or replaced with a custom string via `-replacer`. Clients can still access files by their original names (GET/HEAD/PROPFIND/ETag are mapped automatically), while directory listings show the sanitized on-disk names. Enabled by default on Windows and disabled elsewhere; override explicitly with `-sanitize=true/false` on any platform.
 
 ## Changes in This Fork
 
@@ -25,6 +26,7 @@ This project implements a basic login authentication and SSL-enabled WebDAV serv
 | Supported algorithms | `md5`, `sha-1` (aliases `sha1`/`sha`), `sha-256` (`sha256`), `sha-512` (`sha512`), `adler32`, `crc32` (IEEE). Values are lowercase hex, consistent with ETag. |
 | Performance / cache | All digests are computed in one pass and cached by file path, size, and modification time in nanoseconds; they are recalculated when the file changes. A large file must be read once on first request. |
 | Console logging (added in this fork) | Added the `-log` flag with `-log` / `-log info` / `-log debug` forms. Logging is off by default; `info` records authentication and file operations, while `debug` additionally records metadata requests such as `PROPFIND`/`OPTIONS`/`LOCK`. Messages use the standard `log` format `datetime IP event (status)` and never include passwords. |
+| Filename sanitization (added in this fork) | All five `webdav.FileSystem` methods are overridden in `checksumFS` to sanitize each path segment (`\ : * ? " < > |`), removing illegal characters by default or replacing them with `-replacer`. `resolve()` applies the same mapping so MD5 ETag and `Want-Digest` cache keys point at the real file. Directory listings show the sanitized names. Name collisions follow WebDAV's native overwrite semantics with no extra checks. Enabled by default on Windows, disabled elsewhere, and overridable with `-sanitize=true/false` on any platform. |
 | Unchanged behavior | Authentication, SSL, upload extension filtering, maximum file size, and directory cleanup behave exactly as upstream. |
 | License | The original MIT License and `Copyright (c) 2024 ryoakirasan` notice are preserved verbatim in `LICENSE`. New code in this fork is also MIT-licensed. |
 
@@ -60,6 +62,8 @@ curl -u baiyun:baiyun -I -H 'Want-Digest: md5, sha-256;q=1, adler32;q=0.5' \
 - `-maxsize`: Maximum allowed size for uploaded files (e.g., `10M`, `2G`).
 - `-ssl`: Enable SSL. If the `cert.pem` and `key.pem` files are not found, a self-signed certificate will be generated.
 - `-log`: Console log level. Omit to disable; `-log` or `-log info` records authentication and file operations; `-log debug` additionally records metadata requests such as `PROPFIND`/`OPTIONS`/`LOCK`.
+- `-sanitize`: Filename sanitization switch. Defaults to `true` on Windows and `false` elsewhere; use `-sanitize=true` to force-enable on other systems or `-sanitize=false` to disable on Windows.
+- `-replacer`: Replacement string for illegal characters, empty by default (characters are removed). E.g. `-replacer=_` stores `a:b` as `a_b`. The replacer itself cannot contain illegal characters or `/`.
 - `-help` or `-h`: Display help information.
 
 ### Example
@@ -85,6 +89,26 @@ Console output looks like:
 ```
 
 Metadata requests such as `PROPFIND` are printed only with `-log debug`; they are omitted with `-log` or `-log info`.
+
+### Filename Sanitization Example
+
+Illegal characters are removed by default (automatic on Windows; add `-sanitize=true` elsewhere):
+
+```bash
+# Uploading "asd".jpg stores it on disk as asd.jpg
+curl -u baiyun:baiyun -T '"asd".jpg' http://127.0.0.1:8080/
+
+# The client can still read/file-info it by the original name
+curl -u baiyun:baiyun http://127.0.0.1:8080/%22asd%22.jpg
+curl -u baiyun:baiyun -I -H 'Want-Digest: md5' http://127.0.0.1:8080/%22asd%22.jpg
+```
+
+With a custom replacement:
+
+```bash
+go run main.go -replacer=_
+# a:b*c.jpg is stored as a_b_c.jpg
+```
 
 ## Installation
 

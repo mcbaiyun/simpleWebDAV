@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -151,8 +152,8 @@ func (s *statusRecorder) Unwrap() http.ResponseWriter {
 }
 
 func main() {
-	var address, port, username, password, path, maxSize, extensions, logLevel string
-	var ssl, help bool
+	var address, port, username, password, path, maxSize, extensions, logLevel, replacer string
+	var ssl, sanitize, help bool
 	flag.StringVar(&address, "address", "localhost", "监听地址")
 	flag.StringVar(&port, "port", "8080", "端口监听")
 	flag.StringVar(&username, "username", "", "认证用户名")
@@ -161,6 +162,8 @@ func main() {
 	flag.StringVar(&extensions, "ext", "", "允许的文件扩展名,逗号分隔,例如：\".pdf,.xlsx\"")
 	flag.StringVar(&maxSize, "maxsize", "", "允许上传的最大文件大小,例如：10M,2G")
 	flag.StringVar(&logLevel, "log", "", "输出控制台日志: -log 或 -log info 记录认证与文件操作, -log debug 额外记录 PROPFIND/OPTIONS 等元数据请求")
+	flag.BoolVar(&sanitize, "sanitize", runtime.GOOS == "windows", "自动清除文件名中的非法字符: Windows 上默认开启,其他系统默认关闭;可用 -sanitize=true/false 显式覆盖")
+	flag.StringVar(&replacer, "replacer", "", "替换 Windows 非法字符的字符串,默认为空(直接删除),例如: -replacer=_")
 	flag.BoolVar(&ssl, "ssl", false, "启用SSL,如果目录下存在同名的cert.pem和key.pem会自动引用,如果没有会生成自签证书")
 	flag.BoolVar(&help, "help", false, "显示帮助信息")
 	flag.BoolVar(&help, "h", false, "显示帮助信息")
@@ -182,6 +185,12 @@ func main() {
 		logEnabled, logDebug = true, true
 	default:
 		fmt.Printf("未知的日志级别: %s,可选值为 info 或 debug\n", logLevel)
+		return
+	}
+
+	// 替换符本身不能含非法字符或路径分隔符,否则清洗会破坏路径结构
+	if replacer != "" && strings.ContainsAny(replacer, windowsIllegalChars+"/") {
+		fmt.Printf("替换符不能包含 Windows 非法字符或路径分隔符: %s\n", replacer)
 		return
 	}
 	// 如果密码为空,则生成一个随机密码写入到特定文件中
@@ -231,13 +240,20 @@ func main() {
 	}
 
 	// 创建WebDAV处理器
-	// 本fork: 用 checksumFS 包装 webdav.Dir，使 ETag 返回文件内容的 MD5。
+	// 本fork: 用 checksumFS 包装 webdav.Dir，使 ETag 返回文件内容的 MD5，
+	// 并在 Windows 上按需清洗文件名中的非法字符。
+	webdavFS := &checksumFS{
+		FileSystem: webdav.Dir(absPath),
+		root:       absPath,
+		sanitize:   sanitize,
+		replacer:   replacer,
+	}
 	handler := &webdav.Handler{
-		FileSystem: &checksumFS{FileSystem: webdav.Dir(absPath), root: absPath},
+		FileSystem: webdavFS,
 		LockSystem: webdav.NewMemLS(),
 	}
 	// 本fork: 支持 Want-Digest 请求头，在响应中返回 Digest 头。
-	digestHandler := withWantDigest(handler, absPath)
+	digestHandler := withWantDigest(handler, webdavFS)
 	// 解析上传文件大小的限制
 	var maxUploadSize int64
 	if maxSize != "" {

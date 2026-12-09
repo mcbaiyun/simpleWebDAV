@@ -15,6 +15,7 @@
 - **ETag（本 fork 新增，按需启用）**: 仅当请求携带 `Want-Digest: md5`（或包含 `md5` 的多算法列表）时，ETag 才使用文件内容的 MD5 哈希，取值形如 `"d21e4b541ce18a0fab9e7b498413bc3a"`；其他情况保持上游默认的 `hex(mtime纳秒)+hex(size)`。MD5 ETag 同时作用于 `PROPFIND` 的 `getetag`、`GET`/`HEAD` 的 `ETag` 响应头与条件请求判断。
 - **Want-Digest（本 fork 新增）**: 支持 RFC 3230 / RFC 9539 的 `Want-Digest` 请求头，在 `GET` / `HEAD`（含 `Range` 请求）响应中返回 `Digest` 头。
 - **控制台日志（本 fork 新增）**: 通过 `-log` 按需开启,在控制台输出认证成功/失败、上传、下载、删除、移动/改名、复制等操作日志;使用 `-log debug` 可额外记录 `PROPFIND`/`OPTIONS` 等 WebDAV 元数据请求。
+- **文件名清洗（本 fork 新增）**: 自动把文件名中的 Windows 非法字符 `\ : * ? " < > |` 处理掉再落盘,默认直接删除,可用 `-replacer` 指定替换符。客户端仍可用原始文件名访问(GET/HEAD/PROPFIND/ETag 均自动映射),目录列表显示清洗后的真实名。Windows 上默认开启,其他系统默认关闭,均可用 `-sanitize=true/false` 显式覆盖。
 
 ## 本 fork 的改动
 
@@ -25,6 +26,7 @@
 | 支持的摘要算法 | `md5`、`sha-1`（别名 `sha1`/`sha`）、`sha-256`（别名 `sha256`）、`sha-512`（别名 `sha512`）、`adler32`、`crc32`（IEEE）。输出值统一为小写十六进制，与 ETag 风格一致。 |
 | 性能与缓存 | 摘要在一次文件遍历中同时算出，并按「文件路径 + 大小 + 修改时间纳秒」缓存；文件内容变化后自动重算。大文件首次请求需要完整读取一次。 |
 | 控制台日志（本 fork 新增） | 新增 `-log` 参数,支持 `-log`、`-log info`、`-log debug` 三种写法。默认关闭;`info` 记录认证与文件操作,`debug` 额外记录 `PROPFIND`/`OPTIONS`/`LOCK` 等元数据请求。日志沿用标准 `log` 格式 `日期时间 IP 事件 (状态码)`,且不记录密码。 |
+| 文件名清洗（本 fork 新增） | 在 `checksumFS` 层覆盖 `webdav.FileSystem` 的全部方法,对路径每段中的 `\ : * ? " < > |` 做替换(默认删除,可用 `-replacer` 指定替换符)。`resolve()` 同步清洗,确保 MD5 ETag 与 `Want-Digest` 缓存键指向真实文件;目录列表显示清洗后的真实名。文件名冲突不做额外检测,沿用 WebDAV 原有覆盖语义。Windows 默认开启,其他系统默认关闭,均可用 `-sanitize=true/false` 显式覆盖。 |
 | 未改动的部分 | 认证、SSL、上传扩展名过滤、最大文件大小限制、目录清理等原有行为保持不变。 |
 | 许可证 | 原 MIT 许可证与 `Copyright (c) 2024 ryoakirasan` 声明原样保留在 `LICENSE` 中；本 fork 的修改同样遵循 MIT 许可证。 |
 
@@ -60,6 +62,8 @@ curl -u baiyun:baiyun -I -H 'Want-Digest: md5, sha-256;q=1, adler32;q=0.5' \
 - `-maxsize`: 上传文件的最大允许大小 (例如: `10M`, `2G`).
 - `-ssl`: 启用SSL.如果未找到`cert.pem`和`key.pem`文件,将生成自签名证书.
 - `-log`: 控制台日志级别.不传则关闭; `-log` 或 `-log info` 记录认证与文件操作; `-log debug` 额外记录 `PROPFIND`/`OPTIONS`/`LOCK` 等元数据请求.
+- `-sanitize`: 文件名清洗开关.Windows 上默认 `true`,其他系统默认 `false`;可用 `-sanitize=true` 在非 Windows 上强制开启,或用 `-sanitize=false` 在 Windows 上关闭.
+- `-replacer`: 非法字符的替换符,默认为空(直接删除);例如 `-replacer=_` 会把 `a:b` 存为 `a_b`.替换符本身不能包含非法字符或 `/`.
 - `-help` 或 `-h`: 显示帮助信息.
 
 ### 示例
@@ -85,6 +89,26 @@ go run main.go -log debug -port=8080 -username=admin -password=secret
 ```
 
 其中 `PROPFIND` 等元数据请求仅在 `-log debug` 下输出;使用 `-log` 或 `-log info` 时不会出现。
+
+### 文件名清洗示例
+
+默认删除非法字符(Windows 上自动开启,其他系统加 `-sanitize=true`):
+
+```bash
+# 上传 "asd".jpg,实际落盘为 asd.jpg
+curl -u baiyun:baiyun -T '"asd".jpg' http://127.0.0.1:8080/
+
+# 客户端仍可用原始名字读取、获取信息
+curl -u baiyun:baiyun http://127.0.0.1:8080/%22asd%22.jpg
+curl -u baiyun:baiyun -I -H 'Want-Digest: md5' http://127.0.0.1:8080/%22asd%22.jpg
+```
+
+指定替换符:
+
+```bash
+go run main.go -replacer=_
+# a:b*c.jpg 会存为 a_b_c.jpg
+```
 
 ## 安装
 
