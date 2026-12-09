@@ -14,6 +14,7 @@ This project implements a basic login authentication and SSL-enabled WebDAV serv
 - **Automatic Directory Cleanup**: Automatically delete macOS "._*" series files and zero-byte files.
 - **ETag (added in this fork, opt-in)**: ETag becomes the MD5 digest of the file content, e.g. `"d21e4b541ce18a0fab9e7b498413bc3a"`, **only when** the request carries `Want-Digest: md5` (or a multi-algorithm list containing `md5`). Otherwise the upstream `hex(mtime nanoseconds)+hex(size)` format is kept, so ordinary clients pay no hashing cost. The MD5 ETag applies to `PROPFIND` `getetag`, `GET`/`HEAD` `ETag`, and conditional requests.
 - **Want-Digest (added in this fork)**: Supports the `Want-Digest` request header (RFC 3230 / RFC 9539) and returns a `Digest` response header on `GET` / `HEAD`, including `Range` requests.
+- **Console logging (added in this fork)**: Enable with `-log` to print authentication results and file operations (upload, download, delete, move/rename, copy) to the console. Add `-log debug` to also log WebDAV metadata requests such as `PROPFIND`/`OPTIONS`.
 
 ## Changes in This Fork
 
@@ -23,6 +24,7 @@ This project implements a basic login authentication and SSL-enabled WebDAV serv
 | `Want-Digest` support | Added the `withWantDigest` middleware. When `GET`/`HEAD` carries `Want-Digest`, the response includes `Digest: algorithm=hex`. `q` values are honored (higher first, `q=0` ignored); unknown algorithms are ignored. |
 | Supported algorithms | `md5`, `sha-1` (aliases `sha1`/`sha`), `sha-256` (`sha256`), `sha-512` (`sha512`), `adler32`, `crc32` (IEEE). Values are lowercase hex, consistent with ETag. |
 | Performance / cache | All digests are computed in one pass and cached by file path, size, and modification time in nanoseconds; they are recalculated when the file changes. A large file must be read once on first request. |
+| Console logging (added in this fork) | Added the `-log` flag with `-log` / `-log info` / `-log debug` forms. Logging is off by default; `info` records authentication and file operations, while `debug` additionally records metadata requests such as `PROPFIND`/`OPTIONS`/`LOCK`. Messages use the standard `log` format `datetime IP event (status)` and never include passwords. |
 | Unchanged behavior | Authentication, SSL, upload extension filtering, maximum file size, and directory cleanup behave exactly as upstream. |
 | License | The original MIT License and `Copyright (c) 2024 ryoakirasan` notice are preserved verbatim in `LICENSE`. New code in this fork is also MIT-licensed. |
 
@@ -57,6 +59,7 @@ curl -u baiyun:baiyun -I -H 'Want-Digest: md5, sha-256;q=1, adler32;q=0.5' \
 - `-ext`: List of allowed file extensions, comma-separated (e.g., `.pdf,.xlsx`).
 - `-maxsize`: Maximum allowed size for uploaded files (e.g., `10M`, `2G`).
 - `-ssl`: Enable SSL. If the `cert.pem` and `key.pem` files are not found, a self-signed certificate will be generated.
+- `-log`: Console log level. Omit to disable; `-log` or `-log info` records authentication and file operations; `-log debug` additionally records metadata requests such as `PROPFIND`/`OPTIONS`/`LOCK`.
 - `-help` or `-h`: Display help information.
 
 ### Example
@@ -64,6 +67,24 @@ curl -u baiyun:baiyun -I -H 'Want-Digest: md5, sha-256;q=1, adler32;q=0.5' \
 ```bash
 go run main.go -address=localhost -port=8080 -username=admin -password=secret -path=./files -ext=.pdf,.xlsx -maxsize=10M -ssl
 ```
+
+### Logging Example
+
+```bash
+go run main.go -log debug -port=8080 -username=admin -password=secret
+```
+
+Console output looks like:
+
+```
+2026/12/09 19:39:47 127.0.0.1 authentication succeeded
+2026/12/09 19:39:47 127.0.0.1 downloaded /hello.txt (404)
+2026/12/09 19:39:47 127.0.0.1 uploaded /upload.txt (201)
+2026/12/09 19:39:47 127.0.0.1 deleted /upload.txt (204)
+2026/12/09 19:39:47 127.0.0.1 PROPFIND / (207)
+```
+
+Metadata requests such as `PROPFIND` are printed only with `-log debug`; they are omitted with `-log` or `-log info`.
 
 ## Installation
 
