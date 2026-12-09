@@ -90,10 +90,13 @@ func main() {
 	}
 
 	// 创建WebDAV处理器
+	// 本fork: 用 checksumFS 包装 webdav.Dir，使 ETag 返回文件内容的 MD5。
 	handler := &webdav.Handler{
-		FileSystem: webdav.Dir(absPath),
+		FileSystem: &checksumFS{FileSystem: webdav.Dir(absPath), root: absPath},
 		LockSystem: webdav.NewMemLS(),
 	}
+	// 本fork: 支持 Want-Digest 请求头，在响应中返回 Digest 头。
+	digestHandler := withWantDigest(handler, absPath)
 	// 解析上传文件大小的限制
 	var maxUploadSize int64
 	if maxSize != "" {
@@ -166,7 +169,7 @@ func main() {
 		}
 		// 处理WebDAV请求
 		if r.Body != nil {
-			handler.ServeHTTP(w, r)
+			digestHandler.ServeHTTP(w, r)
 		}
 	})
 

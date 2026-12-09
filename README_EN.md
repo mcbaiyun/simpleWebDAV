@@ -2,6 +2,9 @@
 
 This project implements a basic login authentication and SSL-enabled WebDAV server. It allows users to serve files via the WebDAV protocol with customizable settings such as allowed file extensions, maximum file size, and SSL configuration.
 
+> **Fork notice**: This repository is a fork of [https://github.com/ryoakirasan/simpleWebDAV](https://github.com/ryoakirasan/simpleWebDAV), maintained by [mcbaiyun](https://github.com/mcbaiyun).
+> Thanks to the original developer, **ryoakirasan**, for the open-source contribution. This fork follows the original MIT License, keeps the original copyright and permission notice intact (see `LICENSE`), and adds ETag and Want-Digest support on top of it.
+
 ## Features
 
 - **Basic Authentication**: Log in to the WebDAV service using a username and password.
@@ -9,6 +12,38 @@ This project implements a basic login authentication and SSL-enabled WebDAV serv
 - **File Extension Filtering**: Restrict file uploads to specific extensions.
 - **Maximum File Size**: Set the maximum size of files that can be uploaded.
 - **Automatic Directory Cleanup**: Automatically delete macOS "._*" series files and zero-byte files.
+- **ETag (added in this fork, opt-in)**: ETag becomes the MD5 digest of the file content, e.g. `"d21e4b541ce18a0fab9e7b498413bc3a"`, **only when** the request carries `Want-Digest: md5` (or a multi-algorithm list containing `md5`). Otherwise the upstream `hex(mtime nanoseconds)+hex(size)` format is kept, so ordinary clients pay no hashing cost. The MD5 ETag applies to `PROPFIND` `getetag`, `GET`/`HEAD` `ETag`, and conditional requests.
+- **Want-Digest (added in this fork)**: Supports the `Want-Digest` request header (RFC 3230 / RFC 9539) and returns a `Digest` response header on `GET` / `HEAD`, including `Range` requests.
+
+## Changes in This Fork
+
+| Change | Description |
+|---|---|
+| ETag algorithm (opt-in) | Added `digest.go`. A `checksumFS` wraps `webdav.Dir` and returns file info implementing `webdav.ETager`. ETag returns the **MD5 hex digest of file content** only when the request's `Want-Digest` contains `md5`; otherwise it returns `webdav.ErrNotImplemented` so upstream's `hex(mtime nanoseconds)+hex(size)` ETag is used. No hashing cost for ordinary requests. |
+| `Want-Digest` support | Added the `withWantDigest` middleware. When `GET`/`HEAD` carries `Want-Digest`, the response includes `Digest: algorithm=hex`. `q` values are honored (higher first, `q=0` ignored); unknown algorithms are ignored. |
+| Supported algorithms | `md5`, `sha-1` (aliases `sha1`/`sha`), `sha-256` (`sha256`), `sha-512` (`sha512`), `adler32`, `crc32` (IEEE). Values are lowercase hex, consistent with ETag. |
+| Performance / cache | All digests are computed in one pass and cached by file path, size, and modification time in nanoseconds; they are recalculated when the file changes. A large file must be read once on first request. |
+| Unchanged behavior | Authentication, SSL, upload extension filtering, maximum file size, and directory cleanup behave exactly as upstream. |
+| License | The original MIT License and `Copyright (c) 2024 ryoakirasan` notice are preserved verbatim in `LICENSE`. New code in this fork is also MIT-licensed. |
+
+### Examples
+
+```bash
+# Plain request: ETag keeps the upstream time+size format
+curl -u baiyun:baiyun -I http://127.0.0.1:8080/test/app.apk
+# ETag: "18ef862ef2eb6d10b5cc591"
+
+# With Want-Digest: md5: ETag becomes the content MD5 and Digest is returned
+curl -u baiyun:baiyun -I -H 'Want-Digest: md5' \
+  http://127.0.0.1:8080/test/app.apk
+# ETag: "d21e4b541ce18a0fab9e7b498413bc3a"
+# Digest: md5=d21e4b541ce18a0fab9e7b498413bc3a
+
+# Multiple algorithms, sorted by q value; ETag switches to MD5 only if md5 is present
+curl -u baiyun:baiyun -I -H 'Want-Digest: md5, sha-256;q=1, adler32;q=0.5' \
+  http://127.0.0.1:8080/test/app.apk
+# Digest: sha-256=8ad9..., md5=d21e..., adler32=00eb37cf
+```
 
 ## Usage
 
@@ -112,4 +147,4 @@ Contributions are welcome! Feel free to submit pull requests or open issues.
 
 ## License
 
-This project is licensed under the MIT License.
+This project is licensed under the MIT License. The original copyright notice `Copyright (c) 2024 ryoakirasan` and the full license text are preserved unchanged in the `LICENSE` file. Code added in this fork is also provided under the MIT License.

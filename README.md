@@ -2,6 +2,9 @@
 
 本项目实现了基本登录认证和SSL支持的WebDAV服务器.允许用户通过WebDAV协议提供文件服务,并具有可定制的设置,如允许的文件扩展名、最大文件大小和SSL配置.
 
+> **Fork 声明**：本项目 fork 自 [https://github.com/ryoakirasan/simpleWebDAV](https://github.com/ryoakirasan/simpleWebDAV)，由 [mcbaiyun](https://github.com/mcbaiyun) 维护。
+> 感谢原开发者 **ryoakirasan** 的开源贡献。本 fork 遵循原项目的 MIT 许可证，完整保留原始版权与许可声明（见 `LICENSE`），并在此前提下增加了 ETag 与 Want-Digest 支持。
+
 ## 功能
 
 - **基本认证**: 使用用户名和密码登录WebDAV服务.
@@ -9,6 +12,38 @@
 - **文件扩展名过滤**: 限制文件上传到特定的扩展名.
 - **最大文件大小**: 设置可以上传的文件的最大大小.
 - **自动目录清理**: 自动删除macOS的"._*系列文件"数据和零字节文件.
+- **ETag（本 fork 新增，按需启用）**: 仅当请求携带 `Want-Digest: md5`（或包含 `md5` 的多算法列表）时，ETag 才使用文件内容的 MD5 哈希，取值形如 `"d21e4b541ce18a0fab9e7b498413bc3a"`；其他情况保持上游默认的 `hex(mtime纳秒)+hex(size)`。MD5 ETag 同时作用于 `PROPFIND` 的 `getetag`、`GET`/`HEAD` 的 `ETag` 响应头与条件请求判断。
+- **Want-Digest（本 fork 新增）**: 支持 RFC 3230 / RFC 9539 的 `Want-Digest` 请求头，在 `GET` / `HEAD`（含 `Range` 请求）响应中返回 `Digest` 头。
+
+## 本 fork 的改动
+
+| 改动 | 说明 |
+|---|---|
+| ETag 算法（按需） | 新增 `digest.go`，用 `checksumFS` 包装 `webdav.Dir`，并返回实现 `webdav.ETager` 的文件信息对象。仅当请求的 `Want-Digest` 中包含 `md5` 时，`ETag` 才返回文件内容的 **MD5 十六进制值**；未带该头时通过 `webdav.ErrNotImplemented` 回退到上游的 `hex(mtime纳秒)+hex(size)`。因此不会给普通客户端增加哈希计算开销。 |
+| `Want-Digest` 支持 | 新增 `withWantDigest` 中间件。客户端在 `GET`/`HEAD` 请求中携带 `Want-Digest` 时，响应中返回 `Digest: 算法=十六进制值` 头。支持 `q` 值优先级，`q=0` 被忽略，未知算法被忽略。 |
+| 支持的摘要算法 | `md5`、`sha-1`（别名 `sha1`/`sha`）、`sha-256`（别名 `sha256`）、`sha-512`（别名 `sha512`）、`adler32`、`crc32`（IEEE）。输出值统一为小写十六进制，与 ETag 风格一致。 |
+| 性能与缓存 | 摘要在一次文件遍历中同时算出，并按「文件路径 + 大小 + 修改时间纳秒」缓存；文件内容变化后自动重算。大文件首次请求需要完整读取一次。 |
+| 未改动的部分 | 认证、SSL、上传扩展名过滤、最大文件大小限制、目录清理等原有行为保持不变。 |
+| 许可证 | 原 MIT 许可证与 `Copyright (c) 2024 ryoakirasan` 声明原样保留在 `LICENSE` 中；本 fork 的修改同样遵循 MIT 许可证。 |
+
+### 示例
+
+```bash
+# 普通请求：ETag 保持上游默认的时间+大小格式
+curl -u baiyun:baiyun -I http://127.0.0.1:8080/test/app.apk
+# ETag: "18ef862ef2eb6d10b5cc591"
+
+# 带上 Want-Digest: md5：ETag 变为内容 MD5，同时返回 Digest 头
+curl -u baiyun:baiyun -I -H 'Want-Digest: md5' \
+  http://127.0.0.1:8080/test/app.apk
+# ETag: "d21e4b541ce18a0fab9e7b498413bc3a"
+# Digest: md5=d21e4b541ce18a0fab9e7b498413bc3a
+
+# 多算法：按 q 值排序返回；ETag 只在包含 md5 时才切换为 MD5
+curl -u baiyun:baiyun -I -H 'Want-Digest: md5, sha-256;q=1, adler32;q=0.5' \
+  http://127.0.0.1:8080/test/app.apk
+# Digest: sha-256=8ad9..., md5=d21e..., adler32=00eb37cf
+```
 
 ## 使用方法
 
@@ -112,5 +147,5 @@ net use * http://WEBDAV-SERVER/ /user:USERNAME /persistent:YES PASSWORD
 
 ## 许可证
 
-本项目采用MIT许可证.
+本项目采用MIT许可证。原始版权声明 `Copyright (c) 2024 ryoakirasan` 与完整许可文本保留在 `LICENSE` 文件中，未作修改；本 fork 的新增代码同样在 MIT 许可证下提供。
 
